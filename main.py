@@ -24,14 +24,12 @@ app = Flask(__name__)
 VIP_USERS = {}
 SENT_ALERTS = set()
 ALL_USERS = set()
-# V2 STORAGE
-WATCHLIST = {}  # fixture_id -> {home,away,league,kickoff,added}
-BET_HISTORY = []  # {date, match, tip, odds, result, reason}
-REMOVED_IDS = set()
+WATCHLIST = {}
+BET_HISTORY = []
 
 @app.route("/")
 def home():
-    return "BeepBet Bot V2 is Live!"
+    return "BeepBet Bot V2.1 is Live!"
 
 def send_message(chat_id, text, reply_markup=None):
     url = f"{BASE_URL}/sendMessage"
@@ -66,7 +64,10 @@ def api_get(path):
     try:
         r = requests.get(f"https://v3.football.api-sports.io/{path}",
             headers={"x-apisports-key": API_KEY}, timeout=15)
-        return r.json().get("response", [])
+        j = r.json()
+        if "errors" in j and j["errors"]:
+            print("API errors:", j["errors"])
+        return j.get("response", [])
     except Exception as e:
         print("API error:", e)
         return []
@@ -79,9 +80,18 @@ def fmt_eat(iso):
     except:
         return iso, datetime.now()
 
+# --- FIXED IN V2.1: Use EAT date, fallback to tomorrow ---
 def get_today_fixtures():
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    return api_get(f"fixtures?date={today}&timezone=Africa/Nairobi")
+    eat_now = datetime.now(timezone.utc) + timedelta(hours=3)
+    today = eat_now.strftime("%Y-%m-%d")
+    tomorrow = (eat_now + timedelta(days=1)).strftime("%Y-%m-%d")
+    data = api_get(f"fixtures?date={today}")
+    print(f"Fixtures found: {len(data)} for {today}")
+    if not data:
+        print(f"No fixtures {today}, trying {tomorrow}")
+        data = api_get(f"fixtures?date={tomorrow}")
+        print(f"Fixtures found: {len(data)} for {tomorrow}")
+    return data
 
 def get_live_matches():
     data = api_get("fixtures?live=all")
@@ -107,12 +117,10 @@ def get_last5(team_id):
     for f in data:
         if f["fixture"]["status"]["short"] != "FT": continue
         gh, ga = f["goals"]["home"], f["goals"]["away"]
-        home = f["teams"]["home"]["name"]
-        # result from this team's perspective
         is_home = f["teams"]["home"]["id"] == team_id
         gf = gh if is_home else ga
         ga2 = ga if is_home else gh
-        opp = f["teams"]["away"]["name"] if is_home else home
+        opp = f["teams"]["away"]["name"] if is_home else f["teams"]["home"]["name"]
         res = "W" if gf>ga2 else "D" if gf==ga2 else "L"
         out.append(f"{res} {gf}-{ga2} vs {opp}")
     return out
@@ -126,7 +134,7 @@ def get_h2h(hid, aid):
 
 def get_stats(fixture_id):
     data = api_get(f"fixtures/statistics?fixture={fixture_id}")
-    shots = on = xg = "N/A"
+    shots = on = "N/A"
     try:
         for t in data:
             for s in t.get("statistics", []):
@@ -152,7 +160,6 @@ def deep_analysis(m, a):
     last_away = get_last5(m["away_id"])
     h2h = get_h2h(m["home_id"], m["away_id"])
     stats = get_stats(m["id"])
-    gh_home = sum([int(x.split()[1].split('-')[0]) for x in last_home]) if last_home else 0
     return f"""🔥 *LIVE SIGNAL - DEEP ANALYSIS*
 
 ⚽ *{m['home']} vs {m['away']}*
@@ -162,7 +169,7 @@ def deep_analysis(m, a):
 
 *WHY THIS PICK:*
 📝 {a['reason']}
-📈 1st Half / Live Stats: {stats}
+📈 Live Stats: {stats}
 
 *LAST 5 - {m['home']}:*
 {chr(10).join(last_home) if last_home else 'No data'}
@@ -180,7 +187,6 @@ def deep_analysis(m, a):
 
 def build_watchlist():
     fixtures = get_today_fixtures()
-    # Pick top leagues / most relevant - keep 6 soonest
     fixtures = sorted(fixtures, key=lambda x: x["fixture"]["date"])
     WATCHLIST.clear()
     for f in fixtures[:12]:
@@ -197,7 +203,7 @@ def watchlist_text():
     if not WATCHLIST:
         build_watchlist()
     if not WATCHLIST:
-        return "👀 *WATCHLIST*\n\nNo fixtures found for today yet. Check back later."
+        return "👀 *WATCHLIST*\n\nNo fixtures found for today yet. Check back later.\n\nThis can also mean API-Football limit reached for today (100/day on free plan)."
     lines = ["👀 *WATCHLIST - TODAY (EAT)*\n", "These are pre-match potentials. We watch them live, and only send a SIGNAL if conditions are met.\n"]
     for fid, w in list(WATCHLIST.items())[:8]:
         lines.append(f"• *{w['home']} vs {w['away']}*\n  🏆 {w['league']}\n  🕐 Kick-off: {w['kickoff']}\n  2H Window: ~1hr after kick-off\n")
@@ -289,15 +295,11 @@ def broadcast(text):
 def auto_alert_loop():
     while True:
         try:
-            print("Auto-alert scanning V2...")
-            # Refresh watchlist once per loop if empty
+            print("Auto-alert scanning V2.1...")
             if not WATCHLIST:
                 build_watchlist()
             matches = get_live_matches()
-            live_ids = {m["id"] for m in matches}
-            # Check removals: watchlist matches that are live but finished 2H without signal, or FT
             for fid in list(WATCHLIST.keys()):
-                # if match is live and past 85' and no signal, remove with reason
                 for m in matches:
                     if m["id"]==fid and m["minute"]>=86:
                         a = analyse_match(m)
@@ -311,8 +313,7 @@ def auto_alert_loop():
                 key = f"{m['id']}_{a['tip']}"
                 if key in SENT_ALERTS: continue
                 SENT_ALERTS.add(key)
-                alert = deep_analysis(m, a)
-                alert = "🚨 *AUTO ALERT - VIP ONLY*\n\n" + alert
+                alert = "🚨 *AUTO ALERT - VIP ONLY*\n\n" + deep_analysis(m, a)
                 broadcast(alert)
                 BET_HISTORY.append({"date": datetime.now().strftime("%d %b %H:%M"), "match": f"{m['home']} vs {m['away']}", "tip": a["tip"], "odds": a["odds"], "result": "⏳ PENDING", "reason": a["reason"]})
                 print(f"Alert sent {m['home']} vs {m['away']}")
@@ -338,7 +339,7 @@ def handle_updates():
                 print(f"Got: {text} from {chat_id}")
 
                 if text == "/start":
-                    send_message(chat_id, "👋 *Welcome to BeepBet V2!*\n\n🎁 Free Tip = Free\n⚽ LIVE = VIP ONLY\n👀 Watchlist = See today's potentials early\n📜 Bet History = See past results\n\n🚨 VIPs get AUTO-ALERTS!\n\nTap a button below 👇", main_menu())
+                    send_message(chat_id, "👋 *Welcome to BeepBet V2.1!*\n\n🎁 Free Tip = Free\n⚽ LIVE = VIP ONLY\n👀 Watchlist = See today's potentials early\n📜 Bet History = See past results\n\n🚨 VIPs get AUTO-ALERTS!\n\nTap a button below 👇", main_menu())
                 elif text == "⚽ LIVE 2H Prediction" or text == "/live":
                     if not is_vip(chat_id):
                         send_message(chat_id, "🔒 *VIP ONLY for LIVE*\n\nTap 💎 VIP Plans to unlock.\n\n🎁 You can still get today's Free Tip.", main_menu()); continue
@@ -384,14 +385,13 @@ def handle_updates():
                     except:
                         send_message(chat_id, "Usage: /removevip <user_id>")
                 elif text.startswith("/settle"):
-                    # Admin: /settle <index> WON / LOST  e.g. /settle 0 WON
                     if not is_admin(chat_id): continue
                     try:
                         parts = text.split(); idx = int(parts[1]); res = parts[2].upper()
                         BET_HISTORY[idx]["result"] = "✅ WON" if res=="WON" else "❌ LOST"
                         send_message(chat_id, f"Settled {BET_HISTORY[idx]['match']} as {res}")
                     except:
-                        send_message(chat_id, "Usage: /settle <number> WON/LOST - check /history order")
+                        send_message(chat_id, "Usage: /settle <number> WON/LOST")
                 elif text.startswith("/watchlist_send"):
                     if not is_admin(chat_id): continue
                     build_watchlist(); broadcast(watchlist_text())
