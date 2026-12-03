@@ -139,3 +139,7 @@ def handle_updates():
         time.sleep(1)
 
 threading.Thread(target=handle_updates, daemon=True).start()
+# Keep bot alive
+if __name__ == "__main__":
+    while True:
+        time.sleep(3600)
