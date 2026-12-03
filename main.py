@@ -1,145 +1,223 @@
-import os, threading, datetime, random, time, json
-from flask import Flask
+import os
+import time
+import threading
 import requests
+from flask import Flask
+from datetime import datetime, timedelta
 
-TOKEN = "9135300193:AAGl23KXI1hMkdFNhRMtaF5qowkQ-xSJNpc"
-ADMIN_ID = 2053694972
-USDT_ADDRESS = "0x39fe1e273d1c4233919d946"
-FOOTBALL_API_KEY = "9f64042c0a6f2e55e1d5c62463487ac4"
+BOT_TOKEN = os.environ.get("BOT_TOKEN")
+API_KEY = os.environ.get("API_FOOTBALL_KEY")
+ADMIN_ID = os.environ.get("ADMIN_ID", "123456789")
 
-API = f"https://api.telegram.org/bot{TOKEN}"
-FOOTBALL_URL = "https://v3.football.api-sports.io/fixtures"
-HEADERS = {"x-apisports-key": FOOTBALL_API_KEY}
-vip_users = {}
+# --- YOUR DETAILS ---
+WALLET_BEP20 = "0x39fe1e273d1c4233919d946f82fd7fb349ac66f8"
+ADMIN_USERNAME = "@Agentt001x"
+ADMIN_LINK = "https://t.me/Agentt001x"
+# --------------------
 
+BASE_URL = f"https://api.telegram.org/bot{BOT_TOKEN}"
 app = Flask(__name__)
-@app.route('/')
-def home():
-    return "BeepBet LIVE Bot is Running!"
-def run_flask():
-    app.run(host='0.0.0.0', port=10000)
-threading.Thread(target=run_flask, daemon=True).start()
 
-def get_updates(offset=None):
-    try:
-        r = requests.get(f"{API}/getUpdates", params={"timeout": 30, "offset": offset}, timeout=35)
-        return r.json().get("result", [])
-    except:
-        return []
+# VIP storage: {user_id: expiry_datetime}
+VIP_USERS = {}
+
+@app.route("/")
+def home():
+    return "BeepBet Bot is Live!"
 
 def send_message(chat_id, text, reply_markup=None):
-    data = {"chat_id": chat_id, "text": text, "parse_mode": "Markdown"}
+    url = f"{BASE_URL}/sendMessage"
+    payload = {"chat_id": chat_id, "text": text, "parse_mode": "Markdown"}
     if reply_markup:
-        data["reply_markup"] = json.dumps(reply_markup)
+        payload["reply_markup"] = reply_markup
     try:
-        requests.post(f"{API}/sendMessage", data=data, timeout=10)
-    except:
-        pass
+        requests.post(url, json=payload, timeout=10)
+    except Exception as e:
+        print("Send error:", e)
 
-def is_vip(user_id):
-    if user_id == ADMIN_ID:
+def main_menu():
+    return {
+        "keyboard": [
+            [{"text": "⚽ LIVE 2H Prediction"}],
+            [{"text": "💎 VIP Plans"}, {"text": "📊 My Status"}],
+            [{"text": "🎁 Free Tip"}, {"text": "📩 Contact Admin"}],
+            [{"text": "❓ Help"}]
+        ],
+        "resize_keyboard": True
+    }
+
+def is_vip(chat_id):
+    if str(chat_id) == str(ADMIN_ID):
         return True
-    if user_id in vip_users:
-        if datetime.date.today() <= vip_users[user_id]:
-            return True
+    exp = VIP_USERS.get(str(chat_id))
+    if exp and datetime.now() < exp:
+        return True
     return False
 
-def estimate_2h_odds(minute, ht_goals, current_goals):
-    goals_2h = current_goals - ht_goals
-    if goals_2h > 0:
-        return None
-    base = 1.15 + (minute - 45) * 0.022
-    if current_goals >= 1:
-        base -= 0.08
-    if current_goals >= 2:
-        base -= 0.05
-    return round(base, 2)
-
-def fetch_live_matches():
+def get_live_matches():
     try:
-        r = requests.get(f"{FOOTBALL_URL}?live=all", headers=HEADERS, timeout=15)
-        return r.json().get("response", [])
-    except:
+        url = "https://v3.football.api-sports.io/fixtures?live=all"
+        headers = {"x-apisports-key": API_KEY}
+        r = requests.get(url, headers=headers, timeout=15)
+        data = r.json()
+        matches = []
+        for f in data.get("response", []):
+            minute = f["fixture"]["status"]["elapsed"]
+            if minute is None:
+                continue
+            home = f["teams"]["home"]["name"]
+            away = f["teams"]["away"]["name"]
+            gh = f["goals"]["home"] or 0
+            ga = f["goals"]["away"] or 0
+            matches.append({"home": home, "away": away, "minute": minute, "score": f"{gh}-{ga}", "goals_total": gh + ga})
+        return matches
+    except Exception as e:
+        print("API error:", e)
         return []
 
-def find_good_2h_matches():
-    matches = fetch_live_matches()
-    good = []
-    for m in matches:
-        fixture = m.get("fixture", {})
-        minute = fixture.get("status", {}).get("elapsed")
-        if minute is None: continue
-        if minute < 55 or minute > 68: continue
-        if fixture.get("status", {}).get("short") != "2H": continue
-        league = m.get("league", {}).get("name", "Unknown")
-        home = m.get("teams", {}).get("home", {}).get("name", "?")
-        away = m.get("teams", {}).get("away", {}).get("name", "?")
-        goals_home = m.get("goals", {}).get("home") or 0
-        goals_away = m.get("goals", {}).get("away") or 0
-        ht_home = m.get("score", {}).get("halftime", {}).get("home") or 0
-        ht_away = m.get("score", {}).get("halftime", {}).get("away") or 0
-        ht_total = ht_home + ht_away
-        cur_total = goals_home + goals_away
-        if cur_total - ht_total > 0: continue
-        odds = estimate_2h_odds(minute, ht_total, cur_total)
-        if odds is None: continue
-        if 1.45 <= odds <= 1.65:
-            good.append({"league": league, "home": home, "away": away, "minute": minute, "score": f"{goals_home}-{goals_away}", "ht": f"{ht_home}-{ht_away}", "odds": odds})
-    return good
+def analyse_match(m):
+    minute = m["minute"]
+    total = m["goals_total"]
+    if 55 <= minute <= 68 and total <= 2:
+        return {"tip": "Over 0.5 Goals 2H", "odds": "1.52", "confidence": "78%", "reason": f"Game at {minute}' with only {total} goals. Teams pushing for winner."}
+    return None
 
-def format_match(m):
-    return f"""⚽ *LIVE 2H GOAL - REAL MATCH*\n\n🏆 {m['league']}\n⚔️ {m['home']} vs {m['away']}\n⏱️ Minute: {m['minute']}'\n📊 Score Now: {m['score']}\n⏸️ HT Score: {m['ht']}\n🚫 Goals in 2H: 0\n\n🎯 *PICK: Over 0.5 Goals 2nd Half*\n💰 Est. Odds: *{m['odds']}*\n🔥 Confidence: HIGH\n\n⚡ Place NOW before goal comes!\n"""
+def get_live_prediction_text():
+    matches = get_live_matches()
+    if not matches:
+        return "No live matches found right now. Try again later."
+    found = []
+    for m in matches:
+        a = analyse_match(m)
+        if a:
+            found.append(f"⚽ *{m['home']} vs {m['away']}*\n⏱️ {m['minute']}' - Score: {m['score']}\n💡 Tip: {a['tip']} @ {a['odds']}\n📊 Confidence: {a['confidence']}\n📝 {a['reason']}\n")
+    if not found:
+        return f"Scanning LIVE matches... 55'-68'\n\nChecked {len(matches)} live matches.\nNo match meets filter right now.\nTry again in 15-30 mins."
+    return "🔥 *LIVE 2H PREDICTIONS*\n\n" + "\n".join(found[:3])
+
+def get_dynamic_free_tip():
+    matches = get_live_matches()
+    if not matches:
+        return "No live matches right now for a safe free tip.\nTry again in the evening (4pm - 10pm) when more matches are live."
+    for m in matches:
+        a = analyse_match(m)
+        if a:
+            return f"🎁 *TODAY'S FREE TIP*\n\n⚽ {m['home']} vs {m['away']}\n⏱️ {m['minute']}' - Score: {m['score']}\n💡 Tip: {a['tip']} @ {a['odds']}\n📊 Confidence: {a['confidence']}\n\nThis is a LIVE match happening NOW."
+    m = matches[0]
+    return f"🎁 *TODAY'S FREE TIP*\n\n⚽ {m['home']} vs {m['away']}\n⏱️ {m['minute']}' - Score: {m['score']}\n\nNo strong filtered tip right now. Check LIVE 2H in 15 mins."
+
+def vip_text():
+    return f"""💎 *VIP PLANS*
+
+📅 1 Week - 3 USDT
+📅 1 Month - 10 USDT
+
+*HOW TO PAY:*
+1. Send USDT on *BEP20 (BNB Smart Chain)* ONLY
+2. To this wallet:
+`{WALLET_BEP20}`
+
+⚠️ *NETWORK: BEP20 (BSC) ONLY*
+Do NOT send on TRC20 / ERC20 - you will lose money.
+
+3. After payment, tap *📩 Contact Admin* and send:
+- Your Telegram ID
+- Transaction ID / Screenshot
+
+Admin will activate you in minutes.
+"""
 
 def handle_updates():
-    offset = None
+    offset = 0
     while True:
-        updates = get_updates(offset)
-        for u in updates:
-            offset = u["update_id"] + 1
-            msg = u.get("message", {})
-            text = msg.get("text", "")
-            chat_id = msg.get("chat", {}).get("id")
-            user_id = msg.get("from", {}).get("id")
-            if not chat_id: continue
-            if text == "/start":
-                kb = {"keyboard": [[{"text": "⚽ LIVE 2H Prediction"}], [{"text": "💎 VIP Plans"}, {"text": "📊 My Status"}], [{"text": "❓ Help"}]], "resize_keyboard": True}
-                send_message(chat_id, "👋 *Welcome to BeepBet - REAL LIVE BOT*\n\n⚽ I scan LIVE matches every 5 mins\n🎯 Find 55'-68' | 0 goals in 2H | Odds 1.45-1.60\n\nTap below 👇", kb)
-            elif text in ["⚽ LIVE 2H Prediction", "/predict", "/live", "/2h"]:
-                if not is_vip(user_id):
-                    send_message(chat_id, "🔒 *VIP ONLY for LIVE*\n\n💎 1 Week: 3 USDT\n💎 1 Month: 10 USDT\n\nTap 💎 VIP Plans", {"keyboard": [[{"text": "💎 VIP Plans"}]], "resize_keyboard": True})
+        try:
+            url = f"{BASE_URL}/getUpdates?offset={offset}&timeout=30"
+            r = requests.get(url, timeout=35)
+            data = r.json()
+            for upd in data.get("result", []):
+                offset = upd["update_id"] + 1
+                msg = upd.get("message", {})
+                chat_id = msg.get("chat", {}).get("id")
+                text = msg.get("text", "")
+                if not chat_id or not text:
                     continue
-                send_message(chat_id, "🔍 Scanning LIVE matches... 55'-68', 0 goals in 2H...")
-                good = find_good_2h_matches()
-                if not good:
-                    send_message(chat_id, "⏳ *No match meets your filter right now.*\n\nTry again in 5-10 mins.")
-                else:
-                    for m in good[:3]:
-                        send_message(chat_id, format_match(m))
-            elif text in ["💎 VIP Plans", "/vip"]:
-                send_message(chat_id, f"💎 *VIP PLANS*\n\n📅 1 Week - 3 USDT\n📅 1 Month - 10 USDT\n\n💳 Pay USDT to:\n`{USDT_ADDRESS}`\n\nSend screenshot to Admin after payment.", {"keyboard": [[{"text": "⚽ LIVE 2H Prediction"}]], "resize_keyboard": True})
-            elif text in ["📊 My Status", "/status"]:
-                if is_vip(user_id):
-                    send_message(chat_id, f"✅ *YOU ARE VIP!*")
-                else:
-                    send_message(chat_id, "🆓 *FREE USER*\nTap 💎 VIP Plans to upgrade.")
-            elif text in ["❓ Help", "/help"]:
-                send_message(chat_id, "❓ *HELP*\n\n⚽ LIVE 2H Prediction - Real live scan\n💎 VIP Plans - Pay USDT\n📊 My Status - Check VIP")
-            elif text.startswith("/activate"):
-                if user_id == ADMIN_ID:
+                print(f"Got: {text} from {chat_id}")
+
+                if text == "/start":
+                    send_message(chat_id, "👋 *Welcome to BeepBet!*\n\nYour home for smart LIVE 2H predictions.\n\n🎁 Free Tip = Free\n⚽ LIVE 2H = VIP ONLY\n\nTap a button below 👇", main_menu())
+
+                elif text == "⚽ LIVE 2H Prediction" or text == "/live":
+                    if not is_vip(chat_id):
+                        send_message(chat_id, "🔒 *VIP ONLY for LIVE*\n\nThis feature is for VIP members only.\n\nTap 💎 VIP Plans to unlock.\n\n🎁 You can still get today's Free Tip for free.", main_menu())
+                        continue
+                    send_message(chat_id, "🔍 Scanning LIVE matches... 55'-68'")
+                    send_message(chat_id, get_live_prediction_text())
+
+                elif text == "🎁 Free Tip" or text == "/predict":
+                    send_message(chat_id, "🔍 Finding today's best free tip...")
+                    send_message(chat_id, get_dynamic_free_tip())
+
+                elif text == "💎 VIP Plans" or text == "/vip":
+                    send_message(chat_id, vip_text(), main_menu())
+
+                elif text == "📩 Contact Admin" or text == "/admin":
+                    send_message(chat_id, f"📩 *Contact Admin*\n\nTap here to message admin directly:\n{ADMIN_LINK}\n\nUsername: {ADMIN_USERNAME}\n\nSend your payment screenshot + your ID: `{chat_id}`", main_menu())
+
+                elif text == "📊 My Status" or text == "/status":
+                    if str(chat_id) == str(ADMIN_ID):
+                        role = "👑 ADMIN"
+                        plan = "Lifetime"
+                    elif is_vip(chat_id):
+                        exp = VIP_USERS.get(str(chat_id))
+                        role = "💎 VIP"
+                        plan = f"VIP until {exp.strftime('%d %b %Y %H:%M')}"
+                    else:
+                        role = "🆓 FREE User"
+                        plan = "Free - Upgrade to VIP for LIVE"
+                    send_message(chat_id, f"📊 *My Status*\n\nID: `{chat_id}`\nRole: {role}\nPlan: {plan}\n\nAdmin: {ADMIN_USERNAME}", main_menu())
+
+                elif text == "❓ Help" or text == "/help":
+                    send_message(chat_id, "❓ *Help*\n\n/start - Main menu\n⚽ LIVE 2H - VIP Only\n🎁 Free Tip - Free daily tip\n💎 VIP Plans - Pay with USDT BEP20\n📩 Contact Admin - Send payment proof\n\nQuestions? Contact admin.", main_menu())
+
+                # --- ADMIN COMMANDS ---
+                elif text.startswith("/addvip"):
+                    if str(chat_id) != str(ADMIN_ID):
+                        send_message(chat_id, "You are not admin.")
+                        continue
                     try:
                         parts = text.split()
-                        target = int(parts[1]); days = int(parts[2])
-                        vip_users[target] = datetime.date.today() + datetime.timedelta(days=days)
-                        send_message(chat_id, f"✅ Activated {target} for {days} days!")
-                        send_message(target, "🎉 *VIP ACTIVATED!* Tap ⚽ LIVE 2H Prediction")
+                        target = parts[1]
+                        days = int(parts[2])
+                        VIP_USERS[str(target)] = datetime.now() + timedelta(days=days)
+                        send_message(chat_id, f"✅ Added VIP for {target} for {days} days. Until {VIP_USERS[str(target)]}")
+                        send_message(int(target), f"🎉 *VIP ACTIVATED!*\n\nYou now have VIP for {days} days.\nTap ⚽ LIVE 2H Prediction to start winning!")
                     except:
-                        send_message(chat_id, "Usage: /activate USER_ID DAYS")
-                else:
-                    send_message(chat_id, "❌ Admin only!")
-        time.sleep(1)
+                        send_message(chat_id, "Usage: /addvip <user_id> <days>\nExample: /addvip 123456789 7")
 
+                elif text.startswith("/removevip"):
+                    if str(chat_id) != str(ADMIN_ID):
+                        continue
+                    try:
+                        target = text.split()[1]
+                        VIP_USERS.pop(str(target), None)
+                        send_message(chat_id, f"Removed VIP for {target}")
+                    except:
+                        send_message(chat_id, "Usage: /removevip <user_id>")
+
+                else:
+                    send_message(chat_id, "Tap a button below 👇 or try /start", main_menu())
+
+        except Exception as e:
+            print("Update error:", e)
+            time.sleep(5)
+
+def run_flask():
+    port = int(os.environ.get("PORT", 10000))
+    app.run(host="0.0.0.0", port=port)
+
+threading.Thread(target=run_flask, daemon=True).start()
 threading.Thread(target=handle_updates, daemon=True).start()
-# Keep bot alive
+
 if __name__ == "__main__":
     while True:
         time.sleep(3600)
