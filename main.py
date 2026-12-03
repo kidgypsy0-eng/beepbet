@@ -26,10 +26,11 @@ SENT_ALERTS = set()
 ALL_USERS = set()
 WATCHLIST = {}
 BET_HISTORY = []
+LAST_API_DEBUG = "No API call yet"
 
 @app.route("/")
 def home():
-    return "BeepBet Bot V2.1 is Live!"
+    return "BeepBet Bot V2.2 is Live!"
 
 def send_message(chat_id, text, reply_markup=None):
     url = f"{BASE_URL}/sendMessage"
@@ -61,14 +62,18 @@ def is_vip(chat_id):
     return False
 
 def api_get(path):
+    global LAST_API_DEBUG
     try:
         r = requests.get(f"https://v3.football.api-sports.io/{path}",
             headers={"x-apisports-key": API_KEY}, timeout=15)
         j = r.json()
+        LAST_API_DEBUG = f"Path: {path}\nStatus: {r.status_code}\nKeys: {list(j.keys())}\nErrors: {j.get('errors')}\nResults: {j.get('results')}\nPaging: {j.get('paging')}"
+        print(LAST_API_DEBUG)
         if "errors" in j and j["errors"]:
             print("API errors:", j["errors"])
         return j.get("response", [])
     except Exception as e:
+        LAST_API_DEBUG = f"API exception: {e}"
         print("API error:", e)
         return []
 
@@ -80,17 +85,24 @@ def fmt_eat(iso):
     except:
         return iso, datetime.now()
 
-# --- FIXED IN V2.1: Use EAT date, fallback to tomorrow ---
+# --- V2.2: Try multiple date queries ---
 def get_today_fixtures():
     eat_now = datetime.now(timezone.utc) + timedelta(hours=3)
     today = eat_now.strftime("%Y-%m-%d")
     tomorrow = (eat_now + timedelta(days=1)).strftime("%Y-%m-%d")
+    # Try 1: today
     data = api_get(f"fixtures?date={today}")
-    print(f"Fixtures found: {len(data)} for {today}")
-    if not data:
-        print(f"No fixtures {today}, trying {tomorrow}")
-        data = api_get(f"fixtures?date={tomorrow}")
-        print(f"Fixtures found: {len(data)} for {tomorrow}")
+    print(f"Fixtures try today {today}: {len(data)}")
+    if data:
+        return data
+    # Try 2: tomorrow
+    data = api_get(f"fixtures?date={tomorrow}")
+    print(f"Fixtures try tomorrow {tomorrow}: {len(data)}")
+    if data:
+        return data
+    # Try 3: next 2 days range - most reliable
+    data = api_get(f"fixtures?from={today}&to={tomorrow}&timezone=Africa/Nairobi")
+    print(f"Fixtures try range {today} to {tomorrow}: {len(data)}")
     return data
 
 def get_live_matches():
@@ -203,7 +215,7 @@ def watchlist_text():
     if not WATCHLIST:
         build_watchlist()
     if not WATCHLIST:
-        return "👀 *WATCHLIST*\n\nNo fixtures found for today yet. Check back later.\n\nThis can also mean API-Football limit reached for today (100/day on free plan)."
+        return "👀 *WATCHLIST*\n\nNo fixtures found for today yet. Send /debug to see API error."
     lines = ["👀 *WATCHLIST - TODAY (EAT)*\n", "These are pre-match potentials. We watch them live, and only send a SIGNAL if conditions are met.\n"]
     for fid, w in list(WATCHLIST.items())[:8]:
         lines.append(f"• *{w['home']} vs {w['away']}*\n  🏆 {w['league']}\n  🕐 Kick-off: {w['kickoff']}\n  2H Window: ~1hr after kick-off\n")
@@ -295,7 +307,7 @@ def broadcast(text):
 def auto_alert_loop():
     while True:
         try:
-            print("Auto-alert scanning V2.1...")
+            print("Auto-alert scanning V2.2...")
             if not WATCHLIST:
                 build_watchlist()
             matches = get_live_matches()
@@ -320,7 +332,7 @@ def auto_alert_loop():
             if len(SENT_ALERTS) > 500: SENT_ALERTS.clear()
         except Exception as e:
             print("Auto-alert error:", e)
-        time.sleep(300)
+        time.sleep(900)
 
 def handle_updates():
     offset = 0
@@ -339,7 +351,11 @@ def handle_updates():
                 print(f"Got: {text} from {chat_id}")
 
                 if text == "/start":
-                    send_message(chat_id, "👋 *Welcome to BeepBet V2.1!*\n\n🎁 Free Tip = Free\n⚽ LIVE = VIP ONLY\n👀 Watchlist = See today's potentials early\n📜 Bet History = See past results\n\n🚨 VIPs get AUTO-ALERTS!\n\nTap a button below 👇", main_menu())
+                    send_message(chat_id, "👋 *Welcome to BeepBet V2.2!*\n\n🎁 Free Tip = Free\n⚽ LIVE = VIP ONLY\n👀 Watchlist = See today's potentials early\n📜 Bet History = See past results\n\n🚨 VIPs get AUTO-ALERTS!\n\nTap a button below 👇", main_menu())
+                elif text == "/debug":
+                    if not is_admin(chat_id):
+                        send_message(chat_id, "Admin only."); continue
+                    send_message(chat_id, f"🔧 *DEBUG*\n\nAPI Key set: {'YES' if API_KEY else 'NO'}\nKey length: {len(API_KEY) if API_KEY else 0}\n\n{LAST_API_DEBUG}\n\nWatchlist size: {len(WATCHLIST)}")
                 elif text == "⚽ LIVE 2H Prediction" or text == "/live":
                     if not is_vip(chat_id):
                         send_message(chat_id, "🔒 *VIP ONLY for LIVE*\n\nTap 💎 VIP Plans to unlock.\n\n🎁 You can still get today's Free Tip.", main_menu()); continue
