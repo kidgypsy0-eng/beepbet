@@ -5,17 +5,15 @@ import threading
 from datetime import datetime, timedelta
 from flask import Flask
 
-# ================= CONFIG =================
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "8272244042:AAHbhvB0z6W6yK2Z7B3XQv2qK2h5QvJ4kM")
 API_KEY = os.environ.get("API_KEY", "a2de6b9ba2b6cdbafb8b1e5a09bf60bcd")
 API_HOST = "v3.football.api-sports.io"
 API_URL = f"https://{API_HOST}/fixtures"
 
 app = Flask(__name__)
-
 @app.route("/")
 def home():
-    return "BeepBet V7 Live!"
+    return "BeepBet V7.2 Live!"
 
 def run_web():
     port = int(os.environ.get("PORT", 10000))
@@ -23,20 +21,18 @@ def run_web():
 
 threading.Thread(target=run_web, daemon=True).start()
 
-# ================= STATE =================
 LAST_API = {"time": "never", "status": "-", "fixtures": 0, "errors": ""}
 LAST_ERROR = ""
 LAST_ALERT = "none yet"
 ALERTED = set()
 WATCHLIST = set()
-ADMIN_IDS = set()
+ADMIN_IDS = {2053694972}
 LAST_SCAN = 0
 START_TIME = time.time()
 STATS = {"signals": 0, "wins": 0, "losses": 0, "api_calls": 0, "scans": 0}
 PENDING = {}
 HISTORY = []
 
-# ================= TELEGRAM =================
 def tg(method, payload):
     try:
         return requests.post(f"https://api.telegram.org/bot{BOT_TOKEN}/{method}", json=payload, timeout=15).json()
@@ -65,7 +61,6 @@ def send(chat_id, text):
 def answer(cb_id):
     tg("answerCallbackQuery", {"callback_query_id": cb_id})
 
-# ================= API =================
 def get_live():
     global LAST_API, LAST_ERROR
     STATS["api_calls"] += 1
@@ -86,18 +81,21 @@ def get_live():
 def get_today_fixtures():
     STATS["api_calls"] += 1
     headers = {"x-apisports-key": API_KEY}
-    today = datetime.now(timezone_utc()).strftime("%Y-%m-%d") if False else datetime.utcnow().strftime("%Y-%m-%d")
-    try:
-        r = requests.get(API_URL, headers=headers, params={"date": today}, timeout=20)
-        d = r.json()
-        print(f"API TODAY {today}: {d.get('results', 0)} fixtures", flush=True)
-        return d.get("response", [])
-    except Exception as e:
-        print(f"API TODAY FAIL: {e}", flush=True)
-        return []
-
-def timezone_utc():
-    return None
+    eat_date = (datetime.utcnow() + timedelta(hours=3)).strftime("%Y-%m-%d")
+    utc_date = datetime.utcnow().strftime("%Y-%m-%d")
+    tomorrow = (datetime.utcnow() + timedelta(days=1)).strftime("%Y-%m-%d")
+    for d_try, tz in [(eat_date, "Africa/Nairobi"), (utc_date, "UTC"), (tomorrow, "Africa/Nairobi")]:
+        try:
+            r = requests.get(API_URL, headers=headers, params={"date": d_try, "timezone": tz}, timeout=20)
+            d = r.json()
+            print(f"API TODAY try {d_try} tz={tz}: results={d.get('results', 0)} errors={d.get('errors', {})}", flush=True)
+            resp = d.get("response", [])
+            if resp:
+                return resp
+        except Exception as e:
+            print(f"API TODAY FAIL {d_try}: {e}", flush=True)
+            continue
+    return []
 
 def get_fixture_by_id(fid):
     headers = {"x-apisports-key": API_KEY}
@@ -111,7 +109,6 @@ def get_fixture_by_id(fid):
     except Exception:
         return None
 
-# ================= LOGIC =================
 def analyze(f):
     try:
         league = f["league"]["name"]
@@ -190,7 +187,6 @@ def fmt_stats():
 
 <i>Wins = goal scored after signal. Losses = no goal after signal.</i>"""
 
-# ================= SCREENS =================
 def show_menu(chat_id):
     send(chat_id, """👋 <b>Welcome to BeepBet - REAL LIVE BOT</b>
 
@@ -255,9 +251,8 @@ def show_today(chat_id):
     send(chat_id, "📅 <b>Loading today's fixtures...</b>\nThis uses 1 API call.")
     fx = get_today_fixtures()
     if not fx:
-        send(chat_id, "😴 <b>No fixtures found for today.</b>\n\nTry again later.")
+        send(chat_id, f"😴 <b>No fixtures found for today.</b>\n\nAPI last: {LAST_API}\nTry 📡 Live Scores instead — live games still work.")
         return
-    # Filter: only Not Started + Live, sort by time
     upcoming = []
     live_now = []
     for f in fx:
@@ -269,7 +264,6 @@ def show_today(chat_id):
                 live_now.append(f)
         except Exception:
             continue
-    # Sort upcoming by date
     upcoming.sort(key=lambda x: x["fixture"]["date"])
     lines = [f"📅 <b>TODAY'S FIXTURES</b>\n"]
     lines.append(f"Total today: {len(fx)} | Live: {len(live_now)} | Upcoming: {len(upcoming)}\n")
@@ -290,8 +284,7 @@ def show_today(chat_id):
         lines.append("⏰ <b>UPCOMING (EAT Time):</b>")
         for f in upcoming[:25]:
             try:
-                # API date is UTC, +3 = EAT
-                dt_str = f["fixture"]["date"]  # 2026-12-03T18:00:00+00:00
+                dt_str = f["fixture"]["date"]
                 dt = datetime.fromisoformat(dt_str.replace("Z", "+00:00"))
                 eat = dt + timedelta(hours=3)
                 time_str = eat.strftime("%H:%M")
@@ -304,7 +297,6 @@ def show_today(chat_id):
     else:
         lines.append("No more upcoming games today.")
     lines.append(f"\n<i>Times are EAT (Kenya). Tap ⚽ LIVE 2H Prediction when games go live.</i>")
-    # Telegram limit 4096 chars, split if needed
     full = "\n".join(lines)
     if len(full) > 4000:
         send(chat_id, full[:4000])
@@ -312,10 +304,7 @@ def show_today(chat_id):
     else:
         send(chat_id, full)
 
-# ================= HANDLERS =================
 def on_msg(chat_id, text):
-    if not ADMIN_IDS:
-        ADMIN_IDS.add(chat_id)
     t = text.strip()
     low = t.lower()
     if low in ["/start", "start"]:
@@ -366,7 +355,7 @@ Last Alert: {LAST_ALERT}""")
         if chat_id not in ADMIN_IDS:
             send(chat_id, f"⛔ Admin only.\nYour ID: <code>{chat_id}</code>")
             return
-        send(chat_id, f"""🔧 <b>DEBUG V7</b>
+        send(chat_id, f"""🔧 <b>DEBUG V7.2</b>
 
 Time: {datetime.now().strftime('%H:%M:%S')}
 API: {LAST_API}
@@ -394,7 +383,6 @@ Just tap the buttons below 👇""")
     else:
         show_menu(chat_id)
 
-# ================= LOOPS =================
 def send_alert(a):
     STATS["signals"] += 1
     PENDING[a["fid"]] = {"home": a["home"], "away": a["away"], "ht_total": a["ht_total"], "score_at": a["score"], "time": time.time(), "league": a["league"]}
@@ -495,6 +483,6 @@ threading.Thread(target=settle_loop, daemon=True).start()
 threading.Thread(target=poll_loop, daemon=True).start()
 
 if __name__ == "__main__":
-    print("BEEPBET V7 STARTED", flush=True)
+    print("BEEPBET V7.2 STARTED", flush=True)
     while True:
         time.sleep(3600)
